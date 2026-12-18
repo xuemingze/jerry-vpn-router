@@ -1,0 +1,18 @@
+# Build & packaging outputs (published in GitHub Releases)
+build/
+dist/
+
+# Python caches
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Bundled third-party installers (included in Release portable ZIP, not git history)
+deps/*.exe
+deps/*.msi
+deps/*.zip
+
+# User runtime config (auto-generated on first run)
+data/config.json
+*.log
+*.tmp
