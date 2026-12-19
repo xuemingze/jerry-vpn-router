@@ -76,7 +76,7 @@ from ui.widgets import (
     make_pill_badge,
 )
 
-APP_VERSION = "v1.0.7"
+APP_VERSION = "v1.0.8"
 IPC_SERVER_NAME = "JerryVpnSmartRouterIPC"
 MAX_LOG_ROWS = 400
 
