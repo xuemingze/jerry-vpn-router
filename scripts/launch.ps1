@@ -1,4 +1,4 @@
-﻿$ErrorActionPreference = "Stop"
+﻿$ErrorActionPreference = "Continue"
 $RootDir = Split-Path -Parent $PSScriptRoot
 Set-Location $RootDir
 
@@ -87,7 +87,7 @@ if (-not $pyExe) {
 }
 
 # Check PySide6
-& $pyExe -c "import PySide6" 2>$null
+$null = & $pyExe -c "import PySide6" 2>&1
 if ($LASTEXITCODE -ne 0) {
     Write-Host "[Jerry分流] 正在自动安装运行依赖 (PySide6)..." -ForegroundColor Cyan
     $req = Join-Path $RootDir "requirements.txt"
@@ -96,7 +96,7 @@ if ($LASTEXITCODE -ne 0) {
         Write-Host "[Jerry分流] 镜像安装失败，尝试使用官方 PyPI 源..." -ForegroundColor Yellow
         & $pyExe -m pip install -r $req
     }
-    & $pyExe -c "import PySide6" 2>$null
+    $null = & $pyExe -c "import PySide6" 2>&1
     if ($LASTEXITCODE -ne 0) {
         Write-Host "[错误] PySide6 安装失败，请检查网络连接后重试。" -ForegroundColor Red
         Read-Host "按回车键退出"
