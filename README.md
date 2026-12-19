@@ -84,9 +84,9 @@ build_exe.bat
 
 ---
 
-## Code Signing Policy
+## 安全提示（关于代码签名与杀毒拦截）
 
-Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
-
-- **Privacy / Telemetry**: This program does not upload user traffic or personal data to any external server. All split-routing rules and logs remain local.
-- **Release Signing**: Official release binaries are built from source via GitHub Actions on GitHub-hosted runners and signed through SignPath Foundation.
+> **个人开发者说明**：本项目为个人开发维护，暂未购买商业代码签名证书。
+>
+> - **`.exe` 绿色便携版**：因 `Jerry分流.exe` 未携带受信任的商业数字签名，部分杀毒软件或主动防御（如火绒 HIPS、360、Windows Defender 等）可能会**误报查杀**，或拦截程序修改 Windows 系统代理，导致部分分流功能无法正常使用。
+> - **推荐替代方案（如介意拦截/误报）**：可直接点击本页面右上角 **`Code → Download ZIP`** 下载源码压缩包，解压后双击根目录的 **`一键启动分流.bat`**（或 `一键启动分流.vbs`）启动（需本机已安装 Python 3.12+，由带官方签名的 Python 运行，不会被系统代理防护拦截）。
