@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Set
 
-VALID_APP_POLICIES = ("VPN", "LOCAL_PROXY", "GEOIP", "DIRECT")
+VALID_APP_POLICIES = ("VPN", "LOCAL_PROXY", "GEOIP")
 
 
 def normalize_app_name(raw: str) -> str:
@@ -138,6 +138,8 @@ class RouterConfig:
             for k, v in data["app_rules"].items():
                 nk = normalize_app_name(str(k))
                 nv = str(v or "").upper()
+                if nv == "DIRECT":
+                    nv = "GEOIP"  # Migrate legacy DIRECT safely to GeoIP CN-direct
                 if nk and nv in VALID_APP_POLICIES:
                     cleaned_apps[nk] = nv
             cfg.app_rules = cleaned_apps
@@ -166,6 +168,20 @@ class RouterConfig:
             "direct": self.direct,
             "geoip_updated_at": self.geoip_updated_at,
         }
+        content = json.dumps(payload, ensure_ascii=False, indent=2)
         tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(path)
+        try:
+            tmp.write_text(content, encoding="utf-8")
+            tmp.replace(path)
+        except OSError:
+            # Fallback to direct write if AV / file-lock blocks atomic rename
+            try:
+                path.write_text(content, encoding="utf-8")
+            except OSError:
+                pass
+            finally:
+                try:
+                    if tmp.exists():
+                        tmp.unlink()
+                except OSError:
+                    pass

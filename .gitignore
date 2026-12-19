@@ -16,3 +16,4 @@ deps/*.zip
 data/config.json
 *.log
 *.tmp
+*.cer

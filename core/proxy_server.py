@@ -163,6 +163,9 @@ class SplitProxyEngine:
         if not process_name:
             return
         low = process_name.lower()
+        # Exclude Jerry Router itself from recent apps chips
+        if "jerry" in low or low in ("python.exe", "pythonw.exe"):
+            return
         with self._lock:
             if low in self._recent_apps:
                 self._recent_apps.remove(low)
@@ -192,7 +195,6 @@ class SplitProxyEngine:
             "VPN": "住宅 VPN",
             "LOCAL_PROXY": "Clash/PPVPN 协同代理",
             "GEOIP": "大陆 IP 直连 (GeoIP)",
-            "DIRECT": "全部直连",
         }[pol]
         self._emit("应用分流", 0, "INFO", f"已设置 {norm} → {policy_cn}")
         return True, norm
@@ -424,7 +426,21 @@ class SplitProxyEngine:
             await asyncio.sleep(2.0)
             await asyncio.to_thread(self.refresh_upstream_now)
             await asyncio.to_thread(sanitize_rvpn_proxy_backup, self.config.listen_port)
-            if self.manage_sysproxy and self._sysproxy_applied and self._guard_sysproxy:
+            if self.manage_sysproxy and self.config.auto_sysproxy and not self._sysproxy_applied:
+                try:
+                    await asyncio.to_thread(
+                        set_system_proxy, self.config.listen_host, self.config.listen_port
+                    )
+                    self._sysproxy_applied = True
+                    self._emit(
+                        "系统代理",
+                        self.config.listen_port,
+                        "INFO",
+                        f"已重新接管 Windows 系统代理 -> {expected}",
+                    )
+                except Exception:
+                    pass
+            elif self.manage_sysproxy and self._sysproxy_applied and self._guard_sysproxy:
                 state = await asyncio.to_thread(get_system_proxy)
                 if not state.enabled or state.server.lower() != expected.lower():
                     try:
@@ -479,8 +495,6 @@ class SplitProxyEngine:
         if app_policy:
             if app_policy == "VPN":
                 return "VPN", f"应用规则({proc_low})→住宅VPN"
-            if app_policy == "DIRECT":
-                return "DIRECT", f"应用规则({proc_low})→全部直连"
             if app_policy == "LOCAL_PROXY":
                 if lp_tuple:
                     return "LOCAL_PROXY", f"应用规则({proc_low})→{lp_tuple[0]}://{lp_tuple[1]}:{lp_tuple[2]}"

@@ -80,7 +80,7 @@ class TestGeoIPAndRules(unittest.TestCase):
         act_wl, _ = asyncio.run(eng.decide_route("muse.ai"))
         self.assertEqual(act_wl, "VPN")
 
-    def test_per_app_routing_four_policies(self) -> None:
+    def test_per_app_routing_three_policies(self) -> None:
         cfg = RouterConfig(
             mode="whitelist",
             listen_port=17895,
@@ -92,15 +92,15 @@ class TestGeoIPAndRules(unittest.TestCase):
         eng = SplitProxyEngine(cfg, ROOT / "data" / "geoip_cn.txt", manage_sysproxy=False)
         eng.set_app_rule("msedge.exe", "VPN")
         eng.set_app_rule("chrome.exe", "LOCAL_PROXY")
-        eng.set_app_rule("wechat.exe", "DIRECT")
         eng.set_app_rule("cursor.exe", "GEOIP")
+        # Legacy DIRECT policy is no longer accepted
+        ok_direct, _ = eng.set_app_rule("wechat.exe", "DIRECT")
+        self.assertFalse(ok_direct)
 
         # Edge -> VPN even for baidu.com
         self.assertEqual(asyncio.run(eng.decide_route("baidu.com", "msedge.exe"))[0], "VPN")
         # Chrome -> LOCAL_PROXY even though global local_proxy_enabled=False
         self.assertEqual(asyncio.run(eng.decide_route("github.com", "chrome.exe"))[0], "LOCAL_PROXY")
-        # WeChat -> DIRECT even for muse.ai
-        self.assertEqual(asyncio.run(eng.decide_route("muse.ai", "wechat.exe"))[0], "DIRECT")
         # Cursor -> GEOIP (CN IP -> DIRECT, overseas IP -> VPN)
         self.assertEqual(asyncio.run(eng.decide_route("223.5.5.5", "cursor.exe"))[0], "DIRECT")
         self.assertEqual(asyncio.run(eng.decide_route("8.8.8.8", "cursor.exe"))[0], "VPN")

@@ -81,3 +81,12 @@ python app.py
 ```bash
 build_exe.bat
 ```
+
+---
+
+## Code Signing Policy
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- **Privacy / Telemetry**: This program does not upload user traffic or personal data to any external server. All split-routing rules and logs remain local.
+- **Release Signing**: Official release binaries are built from source via GitHub Actions on GitHub-hosted runners and signed through SignPath Foundation.

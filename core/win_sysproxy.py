@@ -201,8 +201,13 @@ def get_winhttp_ie_proxy() -> Tuple[bool, str, str]:
 
 def set_system_proxy(host: str, port: int, override: str = LOCAL_PROXY_OVERRIDE) -> None:
     server = f"{host}:{port}"
+    # 1) Official WinINet API atomically updates ProxyEnable, ProxyServer, ProxyOverride & DefaultConnectionSettings
     _apply_wininet_options(enable_proxy=True, server=server, override=override)
-    # Also ensure HKCU registry keys match cleanly
+    state = get_system_proxy()
+    if state.enabled and state.server.lower() == server.lower():
+        return
+
+    # 2) Fallback to direct registry write only if WinINet call did not apply
     with winreg.OpenKey(
         winreg.HKEY_CURRENT_USER, INET_SETTINGS_KEY, 0, winreg.KEY_SET_VALUE
     ) as key:
@@ -213,9 +218,14 @@ def set_system_proxy(host: str, port: int, override: str = LOCAL_PROXY_OVERRIDE)
 
 
 def disable_system_proxy() -> None:
-    # 1) Official WinINet API clears DefaultConnectionSettings & SavedLegacySettings binary blobs!
+    # 1) Official WinINet API clears DefaultConnectionSettings, SavedLegacySettings & ProxyEnable atomically
     _apply_wininet_options(enable_proxy=False)
-    # 2) Also clear registry keys explicitly
+    state = get_system_proxy()
+    _, ie_proxy, ie_pac = get_winhttp_ie_proxy()
+    if (not state.enabled) and (not ie_proxy) and (not ie_pac):
+        return
+
+    # 2) Fallback to direct registry clear only if WinINet call did not clear
     with winreg.OpenKey(
         winreg.HKEY_CURRENT_USER, INET_SETTINGS_KEY, 0, winreg.KEY_SET_VALUE
     ) as key:
@@ -315,6 +325,8 @@ def launch_residential_vpn() -> bool:
 
 _PID_NAME_CACHE: dict[int, Tuple[str, float]] = {}
 _LOOPBACK_IPV4_NETORDER = struct.unpack("<I", socket.inet_aton("127.0.0.1"))[0]
+_TCP_TABLE_CACHE_TS: float = 0.0
+_TCP_TABLE_CACHE_MAP: dict[Tuple[int, int], int] = {}
 
 
 def _get_process_name_cached(pid: int) -> str:
@@ -328,48 +340,56 @@ def _get_process_name_cached(pid: int) -> str:
     if name:
         if len(_PID_NAME_CACHE) > 512:
             _PID_NAME_CACHE.clear()
-        _PID_NAME_CACHE[pid] = (name, now + 10.0)
+        _PID_NAME_CACHE[pid] = (name, now + 15.0)
     return name
 
 
-def lookup_local_client_process(src_port: int, dst_port: int) -> Tuple[int, str]:
-    """Resolve the owning (pid, exe_name) for a localhost TCP connection 127.0.0.1:src_port -> 127.0.0.1:dst_port.
-
-    Uses Win32 iphlpapi.dll GetExtendedTcpTable (TCP_TABLE_OWNER_PID_CONNECTIONS), typically <1.5 ms.
-    """
-    if src_port <= 0 or dst_port <= 0:
-        return 0, ""
-
+def _refresh_loopback_tcp_map() -> dict[Tuple[int, int], int]:
+    """Snapshot all localhost IPv4 TCP connections into {(src_port, dst_port): pid}."""
+    mapping: dict[Tuple[int, int], int] = {}
     iphlpapi = ctypes.windll.iphlpapi
     size = ctypes.c_uint32(0)
     res = iphlpapi.GetExtendedTcpTable(
         None, ctypes.byref(size), False, AF_INET, TCP_TABLE_OWNER_PID_CONNECTIONS, 0
     )
     if res != ERROR_INSUFFICIENT_BUFFER and size.value == 0:
-        return 0, ""
+        return mapping
 
     buf = ctypes.create_string_buffer(size.value)
     res = iphlpapi.GetExtendedTcpTable(
         buf, ctypes.byref(size), False, AF_INET, TCP_TABLE_OWNER_PID_CONNECTIONS, 0
     )
     if res != 0:
-        return 0, ""
+        return mapping
 
     num_entries = struct.unpack_from("<I", buf.raw, 0)[0]
     row_size = ctypes.sizeof(MIB_TCPROW_OWNER_PID)
-    want_src = socket.htons(src_port)
-    want_dst = socket.htons(dst_port)
-
     for i in range(num_entries):
         row = MIB_TCPROW_OWNER_PID.from_buffer(buf, 4 + i * row_size)
-        if (
-            row.dwLocalAddr == _LOOPBACK_IPV4_NETORDER
-            and (row.dwLocalPort & 0xFFFF) == want_src
-            and row.dwRemoteAddr == _LOOPBACK_IPV4_NETORDER
-            and (row.dwRemotePort & 0xFFFF) == want_dst
-        ):
-            pid = int(row.dwOwningPid)
-            return pid, _get_process_name_cached(pid)
+        if row.dwLocalAddr == _LOOPBACK_IPV4_NETORDER and row.dwRemoteAddr == _LOOPBACK_IPV4_NETORDER:
+            sp = socket.ntohs(row.dwLocalPort & 0xFFFF)
+            dp = socket.ntohs(row.dwRemotePort & 0xFFFF)
+            mapping[(sp, dp)] = int(row.dwOwningPid)
+    return mapping
+
+
+def lookup_local_client_process(src_port: int, dst_port: int) -> Tuple[int, str]:
+    """Resolve owning (pid, exe_name) for 127.0.0.1:src_port -> 127.0.0.1:dst_port with 50ms snapshot cache."""
+    global _TCP_TABLE_CACHE_TS, _TCP_TABLE_CACHE_MAP
+    if src_port <= 0 or dst_port <= 0:
+        return 0, ""
+
+    import time
+
+    now = time.monotonic()
+    pid = _TCP_TABLE_CACHE_MAP.get((src_port, dst_port))
+    if pid is None or (now - _TCP_TABLE_CACHE_TS) > 0.05:
+        _TCP_TABLE_CACHE_MAP = _refresh_loopback_tcp_map()
+        _TCP_TABLE_CACHE_TS = now
+        pid = _TCP_TABLE_CACHE_MAP.get((src_port, dst_port))
+
+    if pid:
+        return pid, _get_process_name_cached(pid)
     return 0, ""
 
 

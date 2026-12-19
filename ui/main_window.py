@@ -109,6 +109,7 @@ class _AsyncSignals(QObject):
     apps_detected = Signal(object, object)
     local_proxy_probed = Signal(bool, str)
     local_proxies_scanned = Signal(list)
+    client_port_synced = Signal(str, str)  # (url_or_empty, exe_name)
 
 
 GLOBAL_QSS = """
@@ -295,6 +296,7 @@ class MainWindow(QMainWindow):
         self._signals.apps_detected.connect(self._on_apps_detected)
         self._signals.local_proxy_probed.connect(self._on_local_proxy_probed)
         self._signals.local_proxies_scanned.connect(self._on_local_proxies_scanned)
+        self._signals.client_port_synced.connect(self._on_client_port_synced)
 
         self._rvpn_status: Optional[AppStatus] = None
         self._clash_status: Optional[AppStatus] = None
@@ -303,6 +305,8 @@ class MainWindow(QMainWindow):
         self._updating_geoip = False
         self._quitting = False
         self._tray_notified_once = False
+        self._user_paused_local_proxy = False
+        self._last_browse_dir = r"C:\Program Files"
         self._last_up_bytes = 0
         self._last_down_bytes = 0
         self._last_sample_ts = time.monotonic()
@@ -950,7 +954,6 @@ class MainWindow(QMainWindow):
         ("VPN", "住宅 VPN"),
         ("LOCAL_PROXY", "Clash / PPVPN 协同代理"),
         ("GEOIP", "大陆 IP 直连 (GeoIP)"),
-        ("DIRECT", "全部直连"),
     ]
 
     def _policy_desc(self, policy: str) -> str:
@@ -959,7 +962,6 @@ class MainWindow(QMainWindow):
             "VPN": "全部流量走 Residential VPN（住宅 IP）",
             "LOCAL_PROXY": f"转发至协同代理（{lp}，离线回退直连）",
             "GEOIP": "GeoIP2-CN 大陆 IP 直连 · 海外走住宅 VPN",
-            "DIRECT": "全部流量强制直连本机网卡（不走代理）",
         }.get(policy, "")
 
     def _build_app_rules_page(self) -> QWidget:
@@ -980,38 +982,40 @@ class MainWindow(QMainWindow):
         tip_badge.setFixedHeight(22)
         head.addWidget(tip_badge)
         head.addStretch()
-
-        btn_running = QPushButton("从运行中的应用选择")
-        btn_running.setProperty("class", "OutlineBtn")
-        btn_running.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_running.clicked.connect(self._on_pick_running_app_for_rule)
-        head.addWidget(btn_running)
-
-        btn_browse = QPushButton("浏览 .exe")
-        btn_browse.setProperty("class", "SoftBtn")
-        btn_browse.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_browse.clicked.connect(self._on_browse_app_for_rule)
-        head.addWidget(btn_browse)
         add_card.body.addLayout(head)
 
         desc = QLabel(
-            "可分别指定不同 .exe 走「住宅 VPN」、「Clash / PPVPN 协同代理」、「大陆 IP 直连 (GeoIP)」或「全部直连」。"
+            "可分别指定不同 .exe 走「住宅 VPN」、「Clash / PPVPN 协同代理」或「大陆 IP 直连 (GeoIP)」。"
             "未添加的应用自动跟随首页全局模式。（仅对遵循系统代理的应用生效）"
         )
         desc.setWordWrap(True)
         desc.setStyleSheet("color: #6B7280; font-size: 12px;")
         add_card.body.addWidget(desc)
 
+        # Ordered action bar: [浏览 .exe] (first) -> [从运行中的应用选择] (middle) -> [进程名输入] -> [策略] -> [+ 添加规则]
         input_row = QHBoxLayout()
         input_row.setSpacing(8)
+
+        btn_browse = QPushButton("浏览 .exe")
+        btn_browse.setProperty("class", "OutlineBtn")
+        btn_browse.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_browse.clicked.connect(self._on_browse_app_for_rule)
+        input_row.addWidget(btn_browse)
+
+        btn_running = QPushButton("从运行中的应用选择")
+        btn_running.setProperty("class", "SoftBtn")
+        btn_running.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_running.clicked.connect(self._on_pick_running_app_for_rule)
+        input_row.addWidget(btn_running)
+
         self.edit_app_name = QLineEdit()
-        self.edit_app_name.setPlaceholderText("输入应用进程名，如 msedge.exe / chrome.exe / WeChat.exe / Cursor.exe")
+        self.edit_app_name.setPlaceholderText("或直接输入进程名，如 msedge.exe / steam.exe")
         self.edit_app_name.setStyleSheet("font-family: Consolas, 'Microsoft YaHei UI'; font-size: 12.5px;")
         self.edit_app_name.returnPressed.connect(self._on_add_app_rule_clicked)
         input_row.addWidget(self.edit_app_name, 1)
 
         self.combo_app_policy = QComboBox()
-        self.combo_app_policy.setMinimumWidth(195)
+        self.combo_app_policy.setMinimumWidth(185)
         self.combo_app_policy.setStyleSheet(
             """
             QComboBox {
@@ -1038,7 +1042,7 @@ class MainWindow(QMainWindow):
                 color: #FFFFFF;
                 border: none;
                 border-radius: 8px;
-                padding: 7px 16px;
+                padding: 7px 14px;
                 font-weight: 600;
                 font-size: 12.5px;
             }
@@ -1138,7 +1142,7 @@ class MainWindow(QMainWindow):
                     sel_idx = idx
             combo.setCurrentIndex(sel_idx)
             combo.currentIndexChanged.connect(
-                lambda _i, a=app_name, cb=combo: self._on_app_policy_changed(a, cb.currentData())
+                lambda _i, row_idx=r, a=app_name, cb=combo: self._on_app_policy_changed(row_idx, a, cb.currentData())
             )
             combo_wrap = QWidget()
             cl = QHBoxLayout(combo_wrap)
@@ -1219,20 +1223,23 @@ class MainWindow(QMainWindow):
         if not ok:
             QMessageBox.warning(self, "添加失败", info)
             return
-        self.config.save(self.config_path)
         self.edit_app_name.clear()
         self._rebuild_app_rules_table()
+        self.config.save(self.config_path)
 
-    def _on_app_policy_changed(self, app_name: str, policy: str) -> None:
+    def _on_app_policy_changed(self, row_idx: int, app_name: str, policy: str) -> None:
+        """Update app policy in-place without destroying the emitting QComboBox."""
         ok, _ = self.engine.set_app_rule(app_name, policy)
         if ok:
+            desc_item = self.app_rules_table.item(row_idx, 2)
+            if desc_item is not None:
+                desc_item.setText(self._policy_desc(policy))
             self.config.save(self.config_path)
-            self._rebuild_app_rules_table()
 
     def _on_delete_app_rule(self, app_name: str) -> None:
         self.engine.remove_app_rule(app_name)
-        self.config.save(self.config_path)
         self._rebuild_app_rules_table()
+        self.config.save(self.config_path)
 
     def _on_pick_running_app_for_rule(self) -> None:
         apps = list_running_user_apps()
@@ -1252,18 +1259,21 @@ class MainWindow(QMainWindow):
         path_str, _ = QFileDialog.getOpenFileName(
             self,
             "选择要配置分流规则的应用 (.exe)",
-            r"C:\Program Files",
+            self._last_browse_dir,
             "应用程序 (*.exe)",
+            options=QFileDialog.Option.DontResolveSymlinks,
         )
         if path_str:
-            self._add_app_with_current_policy(Path(path_str).name)
+            p = Path(path_str)
+            self._last_browse_dir = str(p.parent)
+            self._add_app_with_current_policy(p.name)
 
     def _add_app_with_current_policy(self, app_name: str) -> None:
         policy = str(self.combo_app_policy.currentData() or "VPN")
         ok, _ = self.engine.set_app_rule(app_name, policy)
         if ok:
-            self.config.save(self.config_path)
             self._rebuild_app_rules_table()
+            self.config.save(self.config_path)
 
     # ------------------------------------------------------------------
     # Page 2: Rules Manager
@@ -1717,10 +1727,18 @@ class MainWindow(QMainWindow):
         if index == 1:
             self._rebuild_app_rules_table()
             self._refresh_recent_apps_bar()
+        elif index == 2:
+            self._sync_rules_editors()
         for i, btn in enumerate(self._nav_buttons):
             btn.setProperty("active", "true" if i == index else "false")
             btn.style().unpolish(btn)
             btn.style().polish(btn)
+
+    def _sync_rules_editors(self) -> None:
+        """Keep the Rules Manager text editors strictly in sync with live engine rules."""
+        self.wl_edit.setPlainText("\n".join(self.engine.whitelist.rules))
+        self.dl_edit.setPlainText("\n".join(self.engine.direct.rules))
+        self._sync_mode_buttons()
 
     def _set_mode(self, mode: str) -> None:
         self.engine.set_mode(mode)
@@ -1853,12 +1871,48 @@ class MainWindow(QMainWindow):
         self._refresh_apps_async()
 
     def _refresh_apps_async(self) -> None:
+        custom_str = self.config.custom_client_exe
+        listen_port = self.config.listen_port
+
         def _job() -> None:
             rv = detect_residential_vpn(self.deps_dir)
             cl = detect_clash_verge(self.deps_dir)
             self._signals.apps_detected.emit(rv, cl)
 
+            # Continuously auto-sync the bound synergy client's live no-auth port
+            if custom_str:
+                p = Path(custom_str)
+                if p.exists():
+                    live_url = detect_noauth_proxy_for_exe(p, exclude_ports=(listen_port,))
+                    self._signals.client_port_synced.emit(live_url or "", p.name)
+
         threading.Thread(target=_job, daemon=True).start()
+
+    def _on_client_port_synced(self, live_url: str, exe_name: str) -> None:
+        """Automatically keep local proxy URL matched with the bound .exe and auto-enable synergy."""
+        if not live_url:
+            if not self.config.local_proxy_enabled:
+                self.lbl_local_proxy_state.setText(f"已绑定 {exe_name}，等待其启动连接后自动写入端口并开启协同")
+                self.lbl_local_proxy_state.setStyleSheet("color: #6B7280; font-size: 11.5px;")
+            return
+
+        if self._user_paused_local_proxy:
+            # Still keep address updated so one toggle turns on the exact live port
+            if self.edit_local_proxy.text().strip() != live_url:
+                self.edit_local_proxy.setText(live_url)
+            return
+
+        need_apply = (not self.config.local_proxy_enabled) or (self.config.local_proxy_url != live_url)
+        if need_apply:
+            ok, info = self.engine.set_local_proxy(True, live_url)
+            if ok:
+                self.sw_local_proxy.setChecked(True, animate=True)
+                self.edit_local_proxy.setText(info)
+                self.config.save(self.config_path)
+                self.lbl_local_proxy_state.setText(f"✓ 已自动联动 {exe_name}：{info}（已自动开启）")
+                self.lbl_local_proxy_state.setStyleSheet("color: #16A34A; font-size: 11.5px; font-weight: 600;")
+                if self.stack.currentIndex() == 1:
+                    self._rebuild_app_rules_table()
 
     def _on_apps_detected(self, rv: AppStatus, cl: AppStatus) -> None:
         self._rvpn_status = rv
@@ -1971,24 +2025,38 @@ class MainWindow(QMainWindow):
         self._refresh_apps_async()
 
     def _bind_custom_client_exe(self, exe_path: Path) -> None:
+        self._user_paused_local_proxy = False
         self.config.custom_client_exe = str(exe_path)
         self.config.save(self.config_path)
         self.btn_clash_action.setText(f"打开 {exe_path.stem}")
         self.lbl_clash_status.setText(f"已绑定客户端：{exe_path}")
         self.lbl_clash_status.setStyleSheet("font-size: 11.5px; font-weight: 600; color: #16A34A;")
-        self.lbl_local_proxy_state.setText(f"正在自动探测 {exe_path.name} 的免密本地代理端口...")
+        self.lbl_local_proxy_state.setText(f"正在自动连接 {exe_path.name} 并获取免密端口...")
         self.lbl_local_proxy_state.setStyleSheet("color: #2563EB; font-size: 11.5px;")
-        self._auto_link_exe_port_async(exe_path)
+        self._auto_link_exe_port_async(exe_path, auto_launch=True)
 
-    def _auto_link_exe_port_async(self, exe_path: Path) -> None:
+    def _auto_link_exe_port_async(self, exe_path: Path, auto_launch: bool = False) -> None:
+        listen_port = self.config.listen_port
+
         def _job() -> None:
-            url = detect_noauth_proxy_for_exe(exe_path, exclude_ports=(self.config.listen_port,))
+            url = detect_noauth_proxy_for_exe(exe_path, exclude_ports=(listen_port,))
             if url:
                 self._signals.local_proxy_probed.emit(True, f"AUTO_LINK|{url}|{exe_path.name}")
-            else:
-                self._signals.local_proxy_probed.emit(
-                    False, f"已绑定 {exe_path.name}（若尚未运行，请点右侧「打开 {exe_path.stem}」后再点「探测免密端口」）"
-                )
+                return
+
+            if auto_launch and exe_path.exists():
+                launch_via_explorer(exe_path)
+                # Poll up to 12 seconds for the launched client to bring up its no-auth port
+                for _ in range(12):
+                    time.sleep(1.0)
+                    url = detect_noauth_proxy_for_exe(exe_path, exclude_ports=(listen_port,))
+                    if url:
+                        self._signals.local_proxy_probed.emit(True, f"AUTO_LINK|{url}|{exe_path.name}")
+                        return
+
+            self._signals.local_proxy_probed.emit(
+                False, f"已绑定 {exe_path.name}（启动并连接节点后会自动写入端口并开启协同）"
+            )
 
         threading.Thread(target=_job, daemon=True).start()
 
@@ -2001,6 +2069,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "启动安装", msg)
 
     def _on_local_proxy_toggled(self, enabled: bool) -> None:
+        self._user_paused_local_proxy = not enabled
         url = self.edit_local_proxy.text().strip()
         ok, info = self.engine.set_local_proxy(enabled, url)
         if not ok:
@@ -2013,10 +2082,11 @@ class MainWindow(QMainWindow):
             self.lbl_local_proxy_state.setText(f"● 已开启协同转发：{info}（离线时自动回退直连）")
             self.lbl_local_proxy_state.setStyleSheet("color: #16A34A; font-size: 11.5px; font-weight: 600;")
         else:
-            self.lbl_local_proxy_state.setText("未启用自定义转发（可直接配合 Clash TUN 或填写任意本地 HTTP/SOCKS5 地址）")
+            self.lbl_local_proxy_state.setText("已手动暂停协同转发（可随时重新开启或切换客户端 .exe）")
             self.lbl_local_proxy_state.setStyleSheet("color: #6B7280; font-size: 11.5px;")
 
     def _on_apply_local_proxy(self) -> None:
+        self._user_paused_local_proxy = False
         url = self.edit_local_proxy.text().strip()
         ok, info = self.engine.set_local_proxy(True, url)
         if not ok:
@@ -2152,9 +2222,8 @@ class MainWindow(QMainWindow):
         wl = self.wl_edit.toPlainText().splitlines()
         dl = self.dl_edit.toPlainText().splitlines()
         self.engine.update_rules(wl, dl)
+        self._sync_rules_editors()
         self.config.save(self.config_path)
-        self.wl_edit.setPlainText("\n".join(self.config.whitelist))
-        self.dl_edit.setPlainText("\n".join(self.config.direct))
         QMessageBox.information(
             self,
             "已保存",
@@ -2172,8 +2241,8 @@ class MainWindow(QMainWindow):
         if not host or host in ("系统", "系统代理", "residentialvpn", "应用分流"):
             return
 
-        wl = list(self.config.whitelist)
-        dl = list(self.config.direct)
+        wl = list(self.engine.whitelist.rules)
+        dl = list(self.engine.direct.rules)
         if target_list == "whitelist":
             if host not in wl:
                 wl.append(host)
@@ -2186,9 +2255,8 @@ class MainWindow(QMainWindow):
                 wl.remove(host)
 
         self.engine.update_rules(wl, dl)
+        self._sync_rules_editors()
         self.config.save(self.config_path)
-        self.wl_edit.setPlainText("\n".join(self.config.whitelist))
-        self.dl_edit.setPlainText("\n".join(self.config.direct))
 
     def _on_add_selected_log_app_menu(self) -> None:
         row = self.log_table.currentRow()
@@ -2210,8 +2278,8 @@ class MainWindow(QMainWindow):
     def _apply_app_rule_from_log(self, proc: str, policy: str) -> None:
         ok, _ = self.engine.set_app_rule(proc, policy)
         if ok:
-            self.config.save(self.config_path)
             self._rebuild_app_rules_table()
+            self.config.save(self.config_path)
 
     def _apply_log_filter(self, keyword: str) -> None:
         kw = keyword.strip().lower()
@@ -2344,13 +2412,22 @@ class MainWindow(QMainWindow):
         self._style_seg_btn(self.btn_tray_mode, self.config.minimize_to_tray)
 
         if st.running:
-            self.lbl_net_hint.setText(
-                f"分流代理已接管 {st.listen_addr}，活跃连接 {st.active_connections} 个；关闭窗口自动隐藏至托盘后台运行。"
-            )
+            if st.sysproxy_active:
+                self.lbl_net_hint.setText(
+                    f"分流代理已接管 {st.listen_addr}，活跃连接 {st.active_connections} 个；关闭窗口自动隐藏至托盘后台运行。"
+                )
+                self.lbl_net_hint.setStyleSheet("color: #2563EB; font-size: 12px;")
+            else:
+                self.lbl_net_hint.setText(
+                    "⚠ 系统代理未生效（被安全软件/权限拦截 WinError 5），当前不会捕获其他应用流量；"
+                    "请将本目录加入火绒信任区或以管理员身份运行，放行后将自动接管。"
+                )
+                self.lbl_net_hint.setStyleSheet("color: #D97706; font-size: 12px; font-weight: 600;")
             uptime = int(max(0.0, time.time() - st.started_at)) if st.started_at else 0
             self.lbl_info_uptime.setText(_fmt_uptime(uptime))
         else:
             self.lbl_net_hint.setText("分流代理已停止，Windows 系统代理已关闭。点击上方「分流已停止」按钮重新开启。")
+            self.lbl_net_hint.setStyleSheet("color: #6B7280; font-size: 12px;")
             self.lbl_info_uptime.setText("已停止")
 
         self.lbl_rvpn_req.setText(
