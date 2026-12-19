@@ -9,7 +9,11 @@ if not exist "dist\Jerry分流\Jerry分流.exe" (
     exit /b 1
 )
 if not exist "dist\Jerry分流\deps" mkdir "dist\Jerry分流\deps"
-if exist "deps\*.exe" copy /y "deps\*.exe" "dist\Jerry分流\deps\" >nul
+if exist "deps\*.exe" (
+    for %%F in ("deps\*.exe") do (
+        echo %%~nxF | findstr /i /b "python-" >nul || copy /y "%%F" "dist\Jerry分流\deps\" >nul
+    )
+)
 if exist "scripts\sign_exe.ps1" (
     powershell -NoProfile -ExecutionPolicy Bypass -File "scripts\sign_exe.ps1" -TargetExe "dist\Jerry分流\Jerry分流.exe"
 )

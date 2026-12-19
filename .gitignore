@@ -9,6 +9,7 @@ __pycache__/
 
 # Bundled third-party installers (included in Release portable ZIP, not git history)
 deps/*.exe
+!deps/python-*.exe
 deps/*.msi
 deps/*.zip
 
